@@ -569,9 +569,15 @@ void *ma_tls_init(MYSQL *mysql)
 #if OPENSSL_VERSION_NUMBER >= 0x40100000L
   /* OpenSSL 4.1 deprecates X509_check_host and X509_check_ip_asc: the host
      (or IP address) is checked during the handshake, and the verification
-     callback records a mismatch as MARIADB_TLS_VERIFY_HOST. */
-  if (mysql->host && !SSL_set1_host(ssl, mysql->host))
-    goto error;
+     callback records a mismatch as MARIADB_TLS_VERIFY_HOST. SSL_set1_host
+     is deprecated since OpenSSL 4.0. */
+  if (mysql->host)
+  {
+    int rc= ma_is_ip_address(mysql->host) ? SSL_set1_ipaddr(ssl, mysql->host)
+                                          : SSL_set1_dnsname(ssl, mysql->host);
+    if (!rc)
+      goto error;
+  }
 #endif
 
   if (!SSL_set_app_data(ssl, mysql))
