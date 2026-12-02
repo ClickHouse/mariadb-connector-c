@@ -566,6 +566,14 @@ void *ma_tls_init(MYSQL *mysql)
       goto error;
 #endif
 
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  /* OpenSSL 4.1 deprecates X509_check_host and X509_check_ip_asc: the host
+     (or IP address) is checked during the handshake, and the verification
+     callback records a mismatch as MARIADB_TLS_VERIFY_HOST. */
+  if (mysql->host && !SSL_set1_host(ssl, mysql->host))
+    goto error;
+#endif
+
   if (!SSL_set_app_data(ssl, mysql))
     goto error;
 
@@ -832,6 +840,16 @@ static int ma_verification_callback(int preverify_ok __attribute__((unused)), X5
     else if (x509_err == X509_V_ERR_CERT_NOT_YET_VALID ||
             x509_err == X509_V_ERR_CERT_HAS_EXPIRED)
       verify_status= MARIADB_TLS_VERIFY_PERIOD;
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+    else if (x509_err == X509_V_ERR_HOSTNAME_MISMATCH ||
+             x509_err == X509_V_ERR_IP_ADDRESS_MISMATCH)
+    {
+      /* Whether the host is verified is decided after the handshake,
+         in ma_tls_verify_server_cert, which also reports the error. */
+      mysql->net.tls_verify_status|= MARIADB_TLS_VERIFY_HOST;
+      return 1;
+    }
+#endif
     else if (x509_err != X509_V_OK)
       verify_status= MARIADB_TLS_VERIFY_UNKNOWN;
 
@@ -868,6 +886,12 @@ int ma_tls_verify_server_cert(MARIADB_TLS *ctls, unsigned int verify_flags)
   mysql= (MYSQL *)SSL_get_app_data(ssl);
   pvio= mysql->net.pvio;
 
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  /* The host was checked during the handshake; drop the result if the host is not verified. */
+  if (!(verify_flags & MARIADB_TLS_VERIFY_HOST))
+    mysql->net.tls_verify_status&= ~MARIADB_TLS_VERIFY_HOST;
+#endif
+
   if ((mysql->net.tls_verify_status > MARIADB_TLS_VERIFY_FINGERPRINT) ||
       (mysql->net.tls_verify_status & verify_flags))
   {
@@ -892,7 +916,9 @@ int ma_tls_verify_server_cert(MARIADB_TLS *ctls, unsigned int verify_flags)
       return MARIADB_TLS_VERIFY_ERROR;
     }
 
-  #ifdef HAVE_OPENSSL_CHECK_HOST
+  #if OPENSSL_VERSION_NUMBER >= 0x40100000L
+    /* A host mismatch found during the handshake was already rejected above. */
+  #elif defined(HAVE_OPENSSL_CHECK_HOST)
     if (X509_check_host(cert, mysql->host, strlen(mysql->host), 0, 0) != 1
        && X509_check_ip_asc(cert, mysql->host, 0) != 1)
     {
